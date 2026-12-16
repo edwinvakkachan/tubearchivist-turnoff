@@ -6,11 +6,11 @@ This Compose project watches TubeArchivist tasks and an rclone media sync. It tr
 
 1. Copy `.env.sample` to `.env`.
 2. Set the Home Assistant webhook URL, TubeArchivist URL and API token.
-3. Set `RCLONE_CONFIG_PATH` to the host directory containing `rclone.conf` and `TUBEARCHIVIST_MEDIA_PATH` to TubeArchivist's media directory. The rclone config must contain a remote named `gdrive`.
-4. Set a unique `RCLONE_RC_USER` and strong `RCLONE_RC_PASS`.
+3. Set `RCLONE_RC_URL` to the rclone RC API address on the device running the separate rclone stack.
+4. Set `RCLONE_RC_USER` and `RCLONE_RC_PASS` to match the credentials configured in that stack.
 5. Ensure the external Docker network `shared_network` exists and that TubeArchivist is reachable from it at `TUBEARCHIVIST_URL`.
 
-The sample paths are examples; replace them with absolute paths on the Docker host. Keep `.env` private because it contains credentials.
+The rclone device must expose its RC API at an address reachable by the TubeArchivist Turnoff container. A port published only on `127.0.0.1` is reachable only from that same device; use a private LAN/VPN address or another secure route between the devices. Keep `.env` private because it contains credentials.
 
 ## Start
 
@@ -20,13 +20,13 @@ From this directory, run:
 docker compose up -d --build
 ```
 
-The `rclone-sync` service runs `rclone sync` from the TubeArchivist media directory to `gdrive:TubeArchivist`. Its status endpoint is available on the Docker host at `127.0.0.1:5572`; it uses the configured RC credentials. After the sync exits, the service records its exit code in a shared volume so the watcher can verify completion even after the rclone endpoint closes.
+The rclone sync runs in the separate stack. This project queries its authenticated `core/stats` endpoint and treats it as idle when there are no active transfers or checks.
 
 The watcher checks TubeArchivist and rclone every five minutes. If rclone exits unsuccessfully or its status cannot be verified, the webhook is held. On success, the Home Assistant webhook is sent once for that watcher run.
 
 ## Logs
 
 ```sh
-docker compose logs -f tubearchivistturnoff rclone-sync
+docker compose logs -f tubearchivistturnoff
 ```
 

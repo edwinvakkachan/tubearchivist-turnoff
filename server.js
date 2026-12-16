@@ -1,6 +1,5 @@
 
 import axios from "axios";
-import { readFile } from "node:fs/promises";
 import "dotenv/config";
 import { delay } from "./utils/delay.js";;
 import { retry } from "./homeassistant/retryWrapper.js";
@@ -15,24 +14,6 @@ const RCLONE_RC_PASS = process.env.RCLONE_RC_PASS;
 
 async function checkRcloneStatus() {
   try {
-    const exitCode = (await readFile("/status/exit-code", "utf8")).trim();
-    if (exitCode === "0") {
-      return { busy: false, complete: true, exitCode: 0 };
-    }
-    return {
-      busy: true,
-      complete: false,
-      exitCode: Number(exitCode),
-      error: `rclone sync failed with exit code ${exitCode}`,
-    };
-  } catch (statusFileError) {
-    if (statusFileError.code !== "ENOENT") {
-      console.error("Failed to read rclone completion status:", statusFileError.message);
-      return { busy: true, complete: false, error: "Unable to read rclone completion status" };
-    }
-  }
-
-  try {
     const { data } = await axios.post(
       `${RCLONE_RC_URL}/core/stats`,
       {},
@@ -46,7 +27,8 @@ async function checkRcloneStatus() {
 
     const transferring = Array.isArray(data.transferring) ? data.transferring : [];
     const checking = Array.isArray(data.checking) ? data.checking : [];
-    return { busy: true, complete: false, transferring, checking };
+    const busy = transferring.length > 0 || checking.length > 0;
+    return { busy, complete: !busy, transferring, checking };
   } catch (error) {
     console.error("Failed to check rclone status:", error.response?.status, error.message);
     return { busy: true, complete: false, error: "Unable to verify rclone status" };
