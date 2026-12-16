@@ -11,6 +11,25 @@ const TUBEARCHIVIST_TOKEN = process.env.TUBEARCHIVIST_TOKEN;
 const RCLONE_RC_URL = process.env.RCLONE_RC_URL || "http://rclone-sync:5572";
 const RCLONE_RC_USER = process.env.RCLONE_RC_USER;
 const RCLONE_RC_PASS = process.env.RCLONE_RC_PASS;
+const MIN_POLL_INTERVAL_MS = 10 * 1000;
+const MAX_POLL_INTERVAL_MS = 5 * 60 * 1000;
+
+function getStatusSignature(status, rcloneStatus) {
+  return JSON.stringify({
+    safeToShutdown: status.safeToShutdown,
+    tasks: status.shutdownBlockingTasks,
+    tubeArchivistError: status.error,
+    rcloneComplete: rcloneStatus.complete,
+    transferring: rcloneStatus.transferring,
+    checking: rcloneStatus.checking,
+    rcloneError: rcloneStatus.error,
+  });
+}
+
+function nextPollInterval(previousSignature, currentSignature, currentInterval) {
+  if (currentSignature !== previousSignature) return MIN_POLL_INTERVAL_MS;
+  return Math.min(currentInterval * 2, MAX_POLL_INTERVAL_MS);
+}
 
 async function checkRcloneStatus() {
   try {
@@ -126,38 +145,39 @@ return {
 
 
 async function main() {
-let webhookTriggered = false;
-while(true){
+  let previousSignature;
+  let pollIntervalMs = MIN_POLL_INTERVAL_MS;
+
+  while (true) {
     try {
-    const status = await checkTubeArchivistStatus();
-    const rcloneStatus = await checkRcloneStatus();
+      const status = await checkTubeArchivistStatus();
+      const rcloneStatus = await checkRcloneStatus();
 
-    console.log(JSON.stringify({ tubeArchivist: status, rclone: rcloneStatus }, null, 2));
-if(!status.safeToShutdown || !rcloneStatus.complete){
-  console.log("⏳ waiting 5 minutes...\n");
-await delay(5 * 60 * 1000);
-  
-}
+      console.log(JSON.stringify({ tubeArchivist: status, rclone: rcloneStatus }, null, 2));
+      const signature = getStatusSignature(status, rcloneStatus);
+      pollIntervalMs = nextPollInterval(previousSignature, signature, pollIntervalMs);
+      previousSignature = signature;
 
-if(status.safeToShutdown && rcloneStatus.complete && !webhookTriggered){
-  webhookTriggered = await retry(
-  triggerHomeAssistantWebhook,
-  { status: "success" },
-  "homeassistant-success",
-  5
-  );
-  if (webhookTriggered) {
-    console.log("Both TubeArchivist and rclone completed; webhook sent.");
-    return;
+      if (status.safeToShutdown && rcloneStatus.complete) {
+        const webhookSent = await retry(
+          triggerHomeAssistantWebhook,
+          { status: "success" },
+          "homeassistant-success",
+          5
+        );
+        if (webhookSent) {
+          console.log("Both TubeArchivist and rclone completed; webhook sent.");
+          return;
+        }
+      }
+    } catch (error) {
+      console.error("Status check failed:", error.message);
+      pollIntervalMs = Math.min(pollIntervalMs * 2, MAX_POLL_INTERVAL_MS);
+    }
+
+    console.log(`⏳ Checking again in ${Math.round(pollIntervalMs / 1000)} seconds.\n`);
+    await delay(pollIntervalMs);
   }
-  console.log("⏳ waiting 5 minutes...\n");
-  await delay(5 * 60 * 1000);
-}
-
-  } catch (error) {
-    console.error('tubearcvist app is offline');
-  }
-}
 }
 
 main();
