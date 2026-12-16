@@ -1,5 +1,6 @@
 
 import axios from "axios";
+import { readFile } from "node:fs/promises";
 import "dotenv/config";
 import { delay } from "./utils/delay.js";;
 import { retry } from "./homeassistant/retryWrapper.js";
@@ -8,6 +9,49 @@ import { triggerHomeAssistantWebhook } from "./homeassistant/homeAssistantWebhoo
 
 const TUBEARCHIVIST_URL = process.env.TUBEARCHIVIST_URL;
 const TUBEARCHIVIST_TOKEN = process.env.TUBEARCHIVIST_TOKEN;
+const RCLONE_RC_URL = process.env.RCLONE_RC_URL || "http://rclone-sync:5572";
+const RCLONE_RC_USER = process.env.RCLONE_RC_USER;
+const RCLONE_RC_PASS = process.env.RCLONE_RC_PASS;
+
+async function checkRcloneStatus() {
+  try {
+    const exitCode = (await readFile("/status/exit-code", "utf8")).trim();
+    if (exitCode === "0") {
+      return { busy: false, complete: true, exitCode: 0 };
+    }
+    return {
+      busy: true,
+      complete: false,
+      exitCode: Number(exitCode),
+      error: `rclone sync failed with exit code ${exitCode}`,
+    };
+  } catch (statusFileError) {
+    if (statusFileError.code !== "ENOENT") {
+      console.error("Failed to read rclone completion status:", statusFileError.message);
+      return { busy: true, complete: false, error: "Unable to read rclone completion status" };
+    }
+  }
+
+  try {
+    const { data } = await axios.post(
+      `${RCLONE_RC_URL}/core/stats`,
+      {},
+      {
+        auth: RCLONE_RC_USER || RCLONE_RC_PASS
+          ? { username: RCLONE_RC_USER || "", password: RCLONE_RC_PASS || "" }
+          : undefined,
+        timeout: 5000,
+      }
+    );
+
+    const transferring = Array.isArray(data.transferring) ? data.transferring : [];
+    const checking = Array.isArray(data.checking) ? data.checking : [];
+    return { busy: true, complete: false, transferring, checking };
+  } catch (error) {
+    console.error("Failed to check rclone status:", error.response?.status, error.message);
+    return { busy: true, complete: false, error: "Unable to verify rclone status" };
+  }
+}
 
 async function checkTubeArchivistStatus() {
   try {
@@ -100,25 +144,30 @@ return {
 
 
 async function main() {
+let webhookTriggered = false;
 while(true){
     try {
     const status = await checkTubeArchivistStatus();
+    const rcloneStatus = await checkRcloneStatus();
 
-    console.log(JSON.stringify(status, null, 2));
-if(!status.safeToShutdown){
+    console.log(JSON.stringify({ tubeArchivist: status, rclone: rcloneStatus }, null, 2));
+if(!status.safeToShutdown || !rcloneStatus.complete){
   console.log("⏳ waiting 5 minutes...\n");
 await delay(5 * 60 * 1000);
   
 }
 
-if(status.safeToShutdown){
-  await retry(
+if(status.safeToShutdown && rcloneStatus.complete && !webhookTriggered){
+  webhookTriggered = await retry(
   triggerHomeAssistantWebhook,
   { status: "success" },
   "homeassistant-success",
   5
   );
-  console.log('shutingdown');
+  if (webhookTriggered) {
+    console.log("Both TubeArchivist and rclone completed; webhook sent.");
+    return;
+  }
   console.log("⏳ waiting 5 minutes...\n");
   await delay(5 * 60 * 1000);
 }

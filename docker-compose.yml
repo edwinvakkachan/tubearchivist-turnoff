@@ -2,6 +2,38 @@ version: "3.8"
 
 services:
 
+  rclone-sync:
+    image: rclone/rclone:latest
+    container_name: rclone-sync
+    restart: "no"
+    ports:
+      - "127.0.0.1:5572:5572"
+    entrypoint: ["/bin/sh", "-c"]
+    command: >-
+      rm -f /status/exit-code;
+      rclone sync /source/media gdrive:TubeArchivist
+      --config=/config/rclone/rclone.conf
+      --exclude=/**/.*/ --exclude=/**/.*
+      --create-empty-src-dirs --no-update-dir-modtime
+      --transfers=4 --checkers=8 --delete-after
+      --order-by=modtime,ascending --progress --stats=30s -v
+      --rc --rc-addr=0.0.0.0:5572
+      --rc-user="$RCLONE_RC_USER" --rc-pass="$RCLONE_RC_PASS";
+      result=$?;
+      printf '%s' "$result" > /status/exit-code.tmp;
+      mv /status/exit-code.tmp /status/exit-code;
+      while :; do sleep 3600; done
+    environment:
+      TZ: Asia/Kolkata
+      RCLONE_RC_USER: ${RCLONE_RC_USER}
+      RCLONE_RC_PASS: ${RCLONE_RC_PASS}
+    volumes:
+      - ${RCLONE_CONFIG_PATH}:/config/rclone:ro
+      - ${TUBEARCHIVIST_MEDIA_PATH}:/source/media:ro
+      - rclone-status:/status
+    networks:
+      - shared_network
+
   tubearchivistturnoff:
 
     build: .
@@ -14,6 +46,12 @@ services:
       WEBHOOK_TUBEARCHIVISTOff: ${WEBHOOK_TUBEARCHIVISTOff}
       TUBEARCHIVIST_URL: ${TUBEARCHIVIST_URL}
       TUBEARCHIVIST_TOKEN: ${TUBEARCHIVIST_TOKEN}
+      RCLONE_RC_URL: http://rclone-sync:5572
+      RCLONE_RC_USER: ${RCLONE_RC_USER}
+      RCLONE_RC_PASS: ${RCLONE_RC_PASS}
+
+    volumes:
+      - rclone-status:/status:ro
 
     dns:
       - 1.1.1.1
@@ -42,3 +80,6 @@ services:
 networks:
   shared_network:
     external: true
+
+volumes:
+  rclone-status:
